@@ -5,7 +5,7 @@ if [ -z "${GITHUB_ACTIONS:-}" ]; then echo "Only for GitHub's build machine."; e
 cd "$(dirname "$0")/.."
 T="$(mktemp -d)"
 xcrun swiftc -swift-version 5 -suppress-warnings -target "$(uname -m)-apple-macos15.0" \
-  Sources/Mixer.swift Sources/Recorder.swift Tests/record.swift -o "$T/record"
+  Sources/Mixer.swift Sources/VideoEncoder.swift Sources/Recorder.swift Tests/record.swift -o "$T/record"
 system_profiler SPAudioDataType | head -30 || true
 say -o "$T/speech.aiff" "This is the other person in the meeting. We are checking that every word is recorded in time."
 BAD=0
@@ -19,8 +19,8 @@ xcrun swiftc -swift-version 5 -suppress-warnings Tests/motion.swift -o "$T/motio
 "$T/motion" & MOTION=$!
 sleep 3
 for quality in small medium better; do
-  QUALITY=$quality make "$T/moving-$quality.mp4" 25 hevc; look "$T/moving-$quality.mp4"
+  QUALITY=$quality make "$T/moving-$quality.mp4" 40 hevc; look "$T/moving-$quality.mp4"
 done
-QUALITY=small make "$T/moving-small-h264.mp4" 25 h264; look "$T/moving-small-h264.mp4"
+QUALITY=small make "$T/moving-small-h264.mp4" 40 h264; look "$T/moving-small-h264.mp4"
 kill $MOTION || true
 exit "$BAD"

@@ -3,7 +3,6 @@
 import AVFoundation
 import CoreMedia
 import ScreenCaptureKit
-import VideoToolbox
 
 enum Quality: String, CaseIterable, Identifiable {
     case small, medium, better
@@ -60,7 +59,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     private var configuration = SCStreamConfiguration()
     private var writer: AVAssetWriter?
     private var video: AVAssetWriterInput?
-    private var frames: AVAssetWriterInputPixelBufferAdaptor?
+    private var encoder: VideoEncoder?
+    private var pictures: [CMSampleBuffer] = []     // compressed, waiting for the file
     private var audio: AVAssetWriterInput?
     private var ticker: DispatchSourceTimer?
 
@@ -129,7 +129,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             configuration.microphoneCaptureDeviceID = currentMicrophone
         }
 
-        try prepareWriter(size)
+        encoder = try VideoEncoder(size: size, quality: options.quality, compatible: options.compatible, queue: queue) { [weak self] in
+            self?.compressed($0)
+        }
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
@@ -144,7 +146,6 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 ended = true
                 writer?.cancelWriting()
             }
-            try? FileManager.default.removeItem(at: options.file)
             throw error
         }
         let ticker = DispatchSource.makeTimerSource(queue: queue)
@@ -168,47 +169,42 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         return AVCaptureDevice.default(for: .audio)?.uniqueID
     }
 
-    private func prepareWriter(_ size: CGSize) throws {
-        var problem: Error?
-        for codec in options.compatible ? [AVVideoCodecType.h264] : [.hevc, .h264] {
+    /// The file can only be set up once the first compressed picture says what is in it.
+    private func openFile(_ format: CMFormatDescription) {
+        guard let began = began, !ended else { return }
+        do {
             let writer = try AVAssetWriter(outputURL: options.file, fileType: .mp4)
             // The file is written in pieces, so a crash or a power cut loses only the last seconds.
             writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
-            let rate = options.quality.videoRate(compatible: codec == .h264)
-            let settings: [String: Any] = [
-                AVVideoCodecKey: codec, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
-                AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                                            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                                            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: rate,
-                                                  // A hard limit: never more than this many bytes in 10 seconds.
-                                                  kVTCompressionPropertyKey_DataRateLimits as String: [rate / 8 * 12, 10],
-                                                  AVVideoAllowFrameReorderingKey: false,
-                                                  AVVideoExpectedSourceFrameRateKey: options.quality.framesPerSecond,
-                                                  AVVideoMaxKeyFrameIntervalDurationKey: 8]
-            ]
-            guard writer.canApply(outputSettings: settings, forMediaType: .video) else { continue }
-            let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-            video.expectsMediaDataInRealTime = true
+            let video = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Mixer.rate, AVNumberOfChannelsKey: options.quality.audioChannels,
                 AVEncoderBitRateKey: options.quality.audioRate
             ])
-            audio.expectsMediaDataInRealTime = true
-            guard writer.canAdd(video), writer.canAdd(audio) else { continue }
-            writer.add(video)
-            writer.add(audio)
-            frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
-            if writer.startWriting() {
-                self.writer = writer
-                self.video = video
-                self.audio = audio
-                return
+            for input in [video, audio] {
+                input.expectsMediaDataInRealTime = true
+                guard writer.canAdd(input) else { throw RecorderError("The file could not be set up.") }
+                writer.add(input)
             }
-            problem = writer.error
-            try? FileManager.default.removeItem(at: options.file)
+            guard writer.startWriting() else { throw writer.error ?? RecorderError("The file could not be started.") }
+            writer.startSession(atSourceTime: began)
+            (self.writer, self.video, self.audio) = (writer, video, audio)
+        } catch {
+            finish("The recording could not be saved: \(Recorder.describe(error))")
         }
-        throw problem ?? RecorderError("This Mac could not start the video encoder.")
+    }
+
+    private func compressed(_ buffer: CMSampleBuffer) {
+        if writer == nil, !isEnding, let format = buffer.formatDescription { openFile(format) }
+        pictures.append(buffer)
+        writePictures()
+    }
+
+    private func writePictures() {
+        while let first = pictures.first, let video = video, video.isReadyForMoreMediaData {
+            video.append(first)
+            pictures.removeFirst()
+        }
     }
 
     // MARK: Pictures and sound arriving
@@ -230,17 +226,16 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         let time = buffer.presentationTimeStamp
         if began == nil {
             began = time
-            writer?.startSession(atSourceTime: time)
         }
         lastFrame = image
         append(image, at: time)
     }
 
     private func append(_ image: CVPixelBuffer, at wanted: CMTime) {
-        guard let video = video, video.isReadyForMoreMediaData else { return }
+        guard pictures.count < 60 else { return }       // the disk cannot keep up
         var time = wanted
         if lastTime.isValid { time = max(time, lastTime + CMTime(value: 1, timescale: 60)) }
-        if frames?.append(image, withPresentationTime: time) == true { lastTime = time }
+        if encoder?.encode(image, at: time) == true { lastTime = time }
     }
 
     private func sound(_ buffer: CMSampleBuffer, _ source: Mixer.Source) {
@@ -260,7 +255,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 
     /// Writes the sound that is complete. A source that has gone quiet holds it up for a moment only.
     private func flush(to end: CMTime? = nil) {
-        guard let began = began, let audio = audio, let format = soundFormat else { return }
+        guard let began = began, let format = soundFormat else { return }
         let sources: [Mixer.Source] = options.microphone == nil ? [.meeting] : [.meeting, .microphone]
         let limit = end.map { frame(at: $0 - began) }
             ?? mixer.complete(sources, latest: frame(at: now - began) - Mixer.rate)
@@ -270,7 +265,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                                               at: began + CMTime(value: CMTimeValue(piece.start), timescale: CMTimeScale(Mixer.rate))) {
             waiting.append(buffer)
         }
-        while let first = waiting.first, audio.isReadyForMoreMediaData {
+        while let first = waiting.first, let audio = audio, audio.isReadyForMoreMediaData {
             audio.append(first)
             waiting.removeFirst()
         }
@@ -301,6 +296,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         // The system sends no pictures while nothing moves. One a second keeps the video easy to skip through.
         if let image = lastFrame, (now - lastTime).seconds > 1 { append(image, at: now) }
         flush()
+        writePictures()
         if ticks % 2 == 0 {
             let size = (try? FileManager.default.attributesOfItem(atPath: options.file.path)[.size] as? NSNumber)?.int64Value ?? 0
             let status = RecordingStatus(seconds: (now - began).seconds, bytes: size,
@@ -354,7 +350,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         Task {
             // Sound that is still on its way arrives before this returns.
             try? await self.stream?.stopCapture()
-            self.queue.async { self.close(end, reason) }
+            self.queue.async {
+                if let image = self.lastFrame { self.append(image, at: end) }
+                self.encoder?.finish()
+                self.queue.async { self.close(end, reason) }        // after the last compressed pictures
+            }
         }
     }
 
@@ -368,13 +368,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             DispatchQueue.main.async { self.onEnd(isEmpty ? nil : self.options.file, text) }
             return
         }
-        if let image = lastFrame { append(image, at: end) }
         flush(to: end)
-        for buffer in waiting {
-            for _ in 0..<100 where audio?.isReadyForMoreMediaData == false { usleep(5_000) }
-            audio?.append(buffer)
+        for _ in 0..<600 where !waiting.isEmpty || !pictures.isEmpty {
+            writePictures()
+            flush(to: end)
+            if !waiting.isEmpty || !pictures.isEmpty { usleep(5_000) }
         }
-        waiting = []
         video?.markAsFinished()
         audio?.markAsFinished()
         writer.endSession(atSourceTime: max(end, lastTime))
