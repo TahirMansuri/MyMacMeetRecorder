@@ -337,7 +337,12 @@ struct MainView: View {
             }
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                Toggle("Play on older Windows PCs (larger file)", isOn: $model.compatible).font(.callout)
+                Toggle(isOn: $model.compatible) { EmptyView() }
+                    .accessibilityLabel("Play on older Windows PCs")
+                    .overlay(alignment: .leading) {
+                        Text("Play on older Windows PCs (larger file)").font(.callout).fixedSize().padding(.leading, 22)
+                            .onTapGesture { model.compatible.toggle() }
+                    }
             }
         }
         .labelsHidden()
