@@ -1,0 +1,65 @@
+name: Build and release
+
+# Every push is built and checked. Publishing a release on GitHub also builds its tag and
+# attaches MyMacMeetRecorder.dmg. To attach it again, use "Run workflow" and give the tag.
+on:
+  push:
+    branches: ["**"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of an existing release, such as v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  release:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
+      - name: Test the mixing
+        run: |
+          xcrun swiftc -swift-version 5 -suppress-warnings -target "$(uname -m)-apple-macos15.0" \
+            Sources/Mixer.swift Tests/mixer.swift -o "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests"
+      - name: Build
+        run: bash build.sh
+      - name: Check the installer
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/dmg" MyMacMeetRecorder.dmg
+          APP="$RUNNER_TEMP/dmg/MyMacMeetRecorder.app"
+          codesign --verify --strict "$APP"
+          lipo "$APP/Contents/MacOS/MyMacMeetRecorder" -verify_arch arm64 x86_64
+          plutil -lint "$APP/Contents/Info.plist"
+          cp -R "$APP" "$RUNNER_TEMP/"
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+      - name: Make real recordings
+        run: bash Tests/record.sh
+      - name: Open the app
+        run: bash Tests/open-app.sh "$RUNNER_TEMP/MyMacMeetRecorder.app" "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+      - name: Attach to the release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" MyMacMeetRecorder.dmg --clobber
+          # Add the notes only if none were written.
+          if [ -z "$(gh release view "$TAG" --json body --jq .body)" ]; then
+            gh release edit "$TAG" --notes-file docs/release-notes.md
+          fi
