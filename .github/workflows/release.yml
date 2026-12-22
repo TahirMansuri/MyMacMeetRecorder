@@ -30,7 +30,7 @@ jobs:
       - name: Test the mixing
         run: |
           xcrun swiftc -swift-version 5 -suppress-warnings -target "$(uname -m)-apple-macos15.0" \
-            Sources/Mixer.swift Tests/mixer.swift -o "$RUNNER_TEMP/tests"
+            Sources/Mixer.swift Tests/mixing.swift -o "$RUNNER_TEMP/tests"
           "$RUNNER_TEMP/tests"
       - name: Build
         run: bash build.sh
