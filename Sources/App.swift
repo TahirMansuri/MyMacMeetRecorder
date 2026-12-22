@@ -321,11 +321,16 @@ struct MainView: View {
             }
             GridRow {
                 Text("Quality")
-                Picker("Quality", selection: $model.quality) {
-                    Text("Small file").tag(Quality.small)
-                    Text("Better picture").tag(Quality.better)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Quality", selection: $model.quality) {
+                        Text("Small file").tag(Quality.small)
+                        Text("Medium").tag(Quality.medium)
+                        Text("Best picture").tag(Quality.better)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("1080p, up to about \(sizeText(model.quality.bytesPerHour(compatible: model.compatible))) an hour")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
             }
             GridRow {
                 Text("Save in")

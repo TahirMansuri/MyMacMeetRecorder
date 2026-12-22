@@ -13,6 +13,7 @@ struct RecordTest {
         let hasMicrophone = AVCaptureDevice.default(for: .audio) != nil
         print("microphone:", AVCaptureDevice.default(for: .audio)?.localizedName ?? "none")
         let recorder = Recorder(RecordingOptions(target: .display(CGMainDisplayID()), microphone: hasMicrophone ? "" : nil,
+                                                 quality: Quality(rawValue: ProcessInfo.processInfo.environment["QUALITY"] ?? "small")!,
                                                  compatible: words[4] == "h264", file: file))
         recorder.onStatus = { if Int($0.seconds * 5) % 10 == 0 { print("status", $0) } }
         recorder.onEnd = { url, problem in

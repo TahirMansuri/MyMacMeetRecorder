@@ -12,7 +12,7 @@ A light screen recorder for meetings on a Mac. It records the picture, the other
 
 - **One button:** start and stop from a small window or the menu bar
 - **Both sides of the conversation:** the meeting's sound and your microphone, mixed so that every player plays both
-- **1080p in small files:** MP4 with HEVC, or H.264 for older Windows PCs
+- **1080p in small files:** three sizes to choose from, as MP4 with HEVC, or H.264 for older Windows PCs
 - **The whole screen or one window**
 - **Safe:** the file is written as you go, so a crash loses only the last seconds
 - **Private:** no network connections and no account

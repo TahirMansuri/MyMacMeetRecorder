@@ -3,10 +3,26 @@
 import AVFoundation
 import CoreMedia
 import ScreenCaptureKit
+import VideoToolbox
 
 enum Quality: String, CaseIterable, Identifiable {
-    case small, better
+    case small, medium, better
     var id: String { return rawValue }
+
+    /// Bits per second of the picture.
+    func videoRate(compatible: Bool) -> Int {
+        let rate = self == .small ? 350_000 : self == .medium ? 800_000 : 2_000_000
+        return compatible ? rate * 8 / 5 : rate         // H.264 needs more for the same picture
+    }
+    /// Speech needs little, and one channel.
+    var audioRate: Int { return self == .small ? 48_000 : self == .medium ? 64_000 : 96_000 }
+    var audioChannels: Int { return self == .better ? 2 : 1 }
+    var framesPerSecond: Int { return self == .small ? 10 : 15 }
+
+    /// What an hour takes when the picture keeps moving. A still picture takes far less.
+    func bytesPerHour(compatible: Bool) -> Int64 {
+        return Int64(videoRate(compatible: compatible) + audioRate) / 8 * 3600
+    }
 }
 
 struct RecordingOptions {
@@ -35,7 +51,6 @@ struct RecorderError: LocalizedError {
 
 /// Everything after `start` happens on `queue`.
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    static let framesPerSecond = 15
     var onStatus: (RecordingStatus) -> Void = { _ in }      // both are called on the main thread
     var onEnd: (URL?, String?) -> Void = { _, _ in }
 
@@ -98,7 +113,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         configuration.height = Int(size.height)
         configuration.scalesToFit = true
         configuration.preservesAspectRatio = true
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(Recorder.framesPerSecond))
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(options.quality.framesPerSecond))
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         configuration.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         configuration.colorSpaceName = CGColorSpace.sRGB
@@ -159,24 +174,25 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             let writer = try AVAssetWriter(outputURL: options.file, fileType: .mp4)
             // The file is written in pieces, so a crash or a power cut loses only the last seconds.
             writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
-            var rate = options.quality == .small ? 900_000 : 2_200_000
-            if codec == .h264 { rate = rate * 8 / 5 }
+            let rate = options.quality.videoRate(compatible: codec == .h264)
             let settings: [String: Any] = [
                 AVVideoCodecKey: codec, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
                 AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                                             AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                                             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
                 AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: rate,
+                                                  // A hard limit: never more than this many bytes in 10 seconds.
+                                                  kVTCompressionPropertyKey_DataRateLimits as String: [rate / 8 * 12, 10],
                                                   AVVideoAllowFrameReorderingKey: false,
-                                                  AVVideoExpectedSourceFrameRateKey: Recorder.framesPerSecond,
+                                                  AVVideoExpectedSourceFrameRateKey: options.quality.framesPerSecond,
                                                   AVVideoMaxKeyFrameIntervalDurationKey: 8]
             ]
             guard writer.canApply(outputSettings: settings, forMediaType: .video) else { continue }
             let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             video.expectsMediaDataInRealTime = true
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Mixer.rate, AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 96_000
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Mixer.rate, AVNumberOfChannelsKey: options.quality.audioChannels,
+                AVEncoderBitRateKey: options.quality.audioRate
             ])
             audio.expectsMediaDataInRealTime = true
             guard writer.canAdd(video), writer.canAdd(audio) else { continue }
