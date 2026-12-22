@@ -15,6 +15,7 @@ final class VideoEncoder {
     private var countedUntil = CMTime.invalid
     private var factor = 1.0
     private var skipped = false
+    private var busy = 0                    // pictures being compressed right now
 
     /// Uses HEVC when it can, H.264 when asked to or when the Mac has nothing better.
     init(size: CGSize, quality: Quality, compatible: Bool, queue: DispatchQueue, output: @escaping (CMSampleBuffer) -> Void) throws {
@@ -35,7 +36,7 @@ final class VideoEncoder {
         self.queue = queue
         self.output = output
         rate = Double(quality.videoRate(compatible: codec == kCMVideoCodecType_H264)) / 8
-        budget = rate * 10
+        budget = rate * 5
         // An encoder that does not know one of these simply goes without it.
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
@@ -58,6 +59,8 @@ final class VideoEncoder {
     /// Returns false when the picture was left out to save space.
     func encode(_ image: CVPixelBuffer, at time: CMTime) -> Bool {
         account(until: time)
+        // A Mac that is too slow records fewer pictures instead of falling further and further behind.
+        guard busy < 8 else { return false }
         // Far over the budget, every second picture goes.
         if budget < -rate * 4, !skipped {
             skipped = true
@@ -66,13 +69,15 @@ final class VideoEncoder {
         skipped = false
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: image, presentationTimeStamp: time, duration: .invalid,
                                                      frameProperties: nil, infoFlagsOut: nil) { [weak self] status, _, buffer in
-            guard status == noErr, let buffer = buffer else { return }
             self?.queue.async {
                 guard let self = self else { return }
+                self.busy -= 1
+                guard status == noErr, let buffer = buffer else { return }
                 self.budget -= Double(CMSampleBufferGetTotalSampleSize(buffer))
                 self.output(buffer)
             }
         }
+        if status == noErr { busy += 1 }
         return status == noErr
     }
 
