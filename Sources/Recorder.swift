@@ -167,6 +167,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                                             AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                                             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
                 AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: rate,
+                                                  AVVideoAllowFrameReorderingKey: false,
                                                   AVVideoExpectedSourceFrameRateKey: Recorder.framesPerSecond,
                                                   AVVideoMaxKeyFrameIntervalDurationKey: 8]
             ]
@@ -292,10 +293,17 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             DispatchQueue.main.async { self.onStatus(status) }
         }
         if ticks % 20 == 0 { followMicrophone() }
-        if writer?.status == .failed { finish("The recording stopped: \(writer?.error?.localizedDescription ?? "the file could not be written").") }
+        if writer?.status == .failed { finish("The recording stopped: \(Recorder.describe(writer?.error)).") }
         if ticks % 50 == 0, let free = Recorder.freeSpace(options.file), free < 500_000_000 {
             finish("The recording stopped because the disk is almost full.")
         }
+    }
+
+    /// Includes the numbers, as the system's own words are often only "could not be completed".
+    static func describe(_ error: Error?) -> String {
+        guard let error = error as NSError? else { return "unknown problem" }
+        let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        return "\(error.localizedDescription) (\(error.domain) \(error.code)\(cause.map { ", \($0.domain) \($0.code)" } ?? ""))"
     }
 
     static func freeSpace(_ file: URL) -> Int64? {
@@ -356,7 +364,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         writer.endSession(atSourceTime: max(end, lastTime))
         writer.finishWriting {
             let text = writer.status == .completed ? reason
-                : "The file could not be finished: \(writer.error?.localizedDescription ?? "unknown problem")"
+                : "The file could not be finished: \(Recorder.describe(writer.error))"
             DispatchQueue.main.async { self.onEnd(self.options.file, text) }
         }
     }
