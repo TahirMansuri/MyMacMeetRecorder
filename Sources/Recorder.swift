@@ -402,7 +402,12 @@ final class SoundReader {
         let second = Array(UnsafeBufferPointer(start: data[1], count: count))
         guard isVoice else { return (first, second) }
         // A voice belongs in the middle, also when only one side of the microphone picks it up.
-        let voice = zip(first, second).map { abs($0) < 1e-5 ? $1 : abs($1) < 1e-5 ? $0 : ($0 + $1) / 2 }
+        let leftIsSilent = !first.contains { abs($0) > 0.0001 }
+        let rightIsSilent = !second.contains { abs($0) > 0.0001 }
+        if leftIsSilent { return (second, second) }
+        if rightIsSilent { return (first, first) }
+        var voice = first
+        for index in 0..<count { voice[index] = (first[index] + second[index]) * 0.5 }
         return (voice, voice)
     }
 }
