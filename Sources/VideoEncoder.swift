@@ -15,6 +15,7 @@ final class VideoEncoder {
     private var countedUntil = CMTime.invalid
     private var factor = 1.0
     private var skipped = false
+    private var stuckSince: CMTime?
     private var busy = 0                    // pictures being compressed right now
 
     /// Uses HEVC when it can, H.264 when asked to or when the Mac has nothing better.
@@ -40,6 +41,7 @@ final class VideoEncoder {
         // An encoder that does not know one of these simply goes without it.
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
+        set(kVTCompressionPropertyKey_MaxFrameDelayCount, 3 as CFNumber)
         set(kVTCompressionPropertyKey_ProfileLevel, codec == kCMVideoCodecType_HEVC
             ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, quality.framesPerSecond as CFNumber)
@@ -60,7 +62,17 @@ final class VideoEncoder {
     func encode(_ image: CVPixelBuffer, at time: CMTime) -> Bool {
         account(until: time)
         // A Mac that is too slow records fewer pictures instead of falling further and further behind.
-        guard busy < 8 else { return false }
+        // Some encoders hold a few pictures back before the first comes out, so the limit is well above that.
+        if busy >= 20 {
+            if let since = stuckSince, (time - since).seconds > 3 {
+                finish()                // makes the encoder hand over what it holds
+                stuckSince = nil
+            } else if stuckSince == nil {
+                stuckSince = time
+            }
+            return false
+        }
+        stuckSince = nil
         // Far over the budget, every second picture goes.
         if budget < -rate * 4, !skipped {
             skipped = true

@@ -195,7 +195,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     }
 
     private func compressed(_ buffer: CMSampleBuffer) {
-        if writer == nil, !isEnding, let format = buffer.formatDescription { openFile(format) }
+        if writer == nil, let format = buffer.formatDescription { openFile(format) }
         pictures.append(buffer)
         writePictures()
     }
@@ -364,7 +364,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
             let isEmpty = began == nil
             writer?.cancelWriting()
             if isEmpty { try? FileManager.default.removeItem(at: options.file) }
-            let text = reason ?? (isEmpty ? "Nothing was recorded." : "The file could not be finished.")
+            let text = reason ?? (isEmpty ? "Nothing was recorded." : "The file could not be finished: \(Recorder.describe(writer?.error))")
             DispatchQueue.main.async { self.onEnd(isEmpty ? nil : self.options.file, text) }
             return
         }
